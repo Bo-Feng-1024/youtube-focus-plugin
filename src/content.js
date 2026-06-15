@@ -7,12 +7,14 @@
  *      at document_start, so we keep a synchronous mirror in the page's
  *      localStorage to set the class instantly, then reconcile with chrome.storage
  *      (the cross-tab source of truth). Re-evaluated on SPA navigation.
- *   2. Tag the locale-dependent Create button with data-ytfocus-hide so hide.css
- *      can hide it. (PocketTube's "Tags" has a stable wrapper class .ysm-tags
- *      and is hidden purely in CSS — no JS needed.)
- *   3. Handle the toggle (shortcut / icon click) and sync state across tabs.
- *   4. Inject a button that shows/hides the video description (collapsed by
+ *   2. Handle the toggle (shortcut / icon click) and sync state across tabs.
+ *   3. Inject a button that shows/hides the video description (collapsed by
  *      default in focus mode); its open/closed state is remembered like focus.
+ *
+ * Hiding itself is pure CSS (hide.css). The locale-dependent Create button and
+ * PocketTube's injected buttons are matched there too — Create via :has() on its
+ * aria-label, "Tags"/"Add to group" via their wrapper classes — so no JS tagging
+ * is needed.
  */
 
 const FOCUS_CLASS = 'yt-focus-on'; // toggle class on <html>
@@ -149,15 +151,12 @@ window.addEventListener(
 
 // —— 3d. Re-evaluate on SPA navigation ——
 // YouTube is a single-page app: moving between a video and a channel doesn't
-// reload. On each route change we re-apply/remove hiding and (cheaply) re-tag
-// the Create button in case the masthead was rebuilt. yt-navigate-finish is
-// YouTube's own post-nav event; popstate covers back/forward.
+// reload. On each route change we re-apply/remove hiding. (The Create button is
+// hidden purely in CSS via :has(), so no per-navigation re-tagging is needed.)
+// yt-navigate-finish is YouTube's own post-nav event; popstate covers
+// back/forward.
 function onNavigate() {
   render();
-  // Re-attach the masthead observer if YouTube swapped the masthead node (no-op
-  // otherwise), then scan immediately for this route change.
-  attachMastheadObserver();
-  scanMasthead();
   ensureDescToggleSoon();
   // A new video's inline expander starts collapsed; if the description is meant
   // to be open, expand it fully again.
@@ -165,90 +164,6 @@ function onNavigate() {
 }
 window.addEventListener('yt-navigate-finish', onNavigate);
 window.addEventListener('popstate', onNavigate);
-
-/* ------------------------------------------------------------------ *
- * 2. Tag locale-dependent / dynamically injected buttons
- * ------------------------------------------------------------------ */
-
-// aria-label of the Create button across languages. Add locales here as needed.
-// The second regex matches the Chinese Create labels (chuangjian / jianli /
-// xinzeng), written with \u escapes so the source stays ASCII while still
-// matching a Chinese-language YouTube UI.
-const CREATE_ARIA = [/create/i, /\u521b\u5efa|\u5efa\u7acb|\u65b0\u589e/];
-
-function mark(el) {
-  if (el && !el.hasAttribute('data-ytfocus-hide')) {
-    el.setAttribute('data-ytfocus-hide', '');
-  }
-}
-
-function scanMasthead() {
-  const end =
-    document.querySelector('ytd-masthead #end') ||
-    document.querySelector('#masthead #end');
-  if (!end) return;
-
-  // Create button: locale-dependent, so match by aria-label. Hide the whole
-  // button wrapper (falling back to the <button> itself) to avoid a leftover gap.
-  end.querySelectorAll('[aria-label]').forEach((el) => {
-    const label = el.getAttribute('aria-label') || '';
-    if (CREATE_ARIA.some((re) => re.test(label))) {
-      mark(
-        el.closest(
-          'ytd-button-renderer, ytd-topbar-menu-button-renderer, yt-button-view-model'
-        ) ||
-          el.closest('button') ||
-          el
-      );
-    }
-  });
-}
-
-// Keep a PERSISTENT MutationObserver scoped to the masthead so the Create button
-// gets re-tagged whenever YouTube re-renders it — which it does on SPA navigation
-// into /watch, often after onNavigate()'s one-shot scan already ran. Scoping to
-// the masthead subtree avoids the jank of a whole-document observer (YouTube is
-// extremely mutation-heavy): the masthead changes rarely, so this is cheap.
-// Mutation bursts are coalesced to one scan per frame.
-let mastheadObserver = null;
-let scanScheduled = false;
-function scheduleScan() {
-  if (scanScheduled) return;
-  scanScheduled = true;
-  requestAnimationFrame(() => {
-    scanScheduled = false;
-    scanMasthead();
-  });
-}
-
-// Attach the persistent observer to the masthead element once it exists. Returns
-// true once attached. onNavigate() calls this again as a no-op safety net — and
-// to re-attach should YouTube ever swap the whole masthead node.
-function attachMastheadObserver() {
-  if (mastheadObserver) return true;
-  const masthead =
-    document.querySelector('ytd-masthead') || document.querySelector('#masthead');
-  if (!masthead) return false;
-  mastheadObserver = new MutationObserver(scheduleScan);
-  mastheadObserver.observe(masthead, { childList: true, subtree: true });
-  scanMasthead();
-  return true;
-}
-
-// The masthead renders a moment after document_start, so if it isn't there yet we
-// briefly watch the whole document only until it appears, then hand off to the
-// scoped observer above and disconnect this bootstrap watcher.
-function startObserving() {
-  if (attachMastheadObserver()) return;
-  const bootstrap = new MutationObserver(() => {
-    if (attachMastheadObserver()) bootstrap.disconnect();
-  });
-  bootstrap.observe(document.documentElement, { childList: true, subtree: true });
-  // Safety net: never observe forever (e.g. logged-out users / no masthead).
-  setTimeout(() => bootstrap.disconnect(), 15000);
-}
-if (document.body) startObserving();
-else document.addEventListener('DOMContentLoaded', startObserving, { once: true });
 
 /* ------------------------------------------------------------------ *
  * Description toggle button
