@@ -73,6 +73,7 @@ chrome.storage.local.get([STORE_KEY, STORE_DESC], (res) => {
 });
 
 function setLocalState(on) {
+  const was = focusOn;
   focusOn = on;
   try {
     localStorage.setItem(LS_KEY, on ? '1' : '0');
@@ -83,6 +84,14 @@ function setLocalState(on) {
   // Turning focus on (while on /watch) needs the description button injected;
   // turning it off removes it. ensureDescToggle handles both.
   ensureDescToggleSoon();
+  // Theater layout is tied to focus mode, but only on the on/off *transition*:
+  // entering focus forces theater (full-width player suits the hidden sidebar),
+  // leaving focus reverts to default view (sidebar returns to its usual spot).
+  // Gating on the transition (not just `on`) means a same-value reconcile /
+  // cross-tab sync, or a plain load with focus off, never touches the layout —
+  // so we don't fight a user who keeps theater on outside focus mode.
+  if (on && !was) applyTheaterSoon(true);
+  else if (!on && was) applyTheaterSoon(false);
 }
 
 function setDescState(on) {
@@ -161,6 +170,10 @@ function onNavigate() {
   // A new video's inline expander starts collapsed; if the description is meant
   // to be open, expand it fully again.
   if (descOpen) expandNativeDescriptionSoon();
+  // Re-apply theater on each new watch page while focused (YouTube can reset it
+  // across navigations). When focus is off we leave the layout alone, so a user
+  // who manually chose theater isn't fought.
+  if (focusOn) applyTheaterSoon(true);
 }
 window.addEventListener('yt-navigate-finish', onNavigate);
 window.addEventListener('popstate', onNavigate);
@@ -248,4 +261,44 @@ function expandNativeDescriptionSoon() {
   })();
 }
 
+/* ------------------------------------------------------------------ *
+ * Theater mode
+ * ------------------------------------------------------------------ *
+ * Focus mode hides the right-hand sidebar (#secondary). In YouTube's default
+ * layout that leaves a wide empty gutter beside the player; theater layout
+ * (full-width player) fits the focused view much better. Theater is controlled
+ * by the boolean `theater` attribute on <ytd-watch-flexy>, toggled by the
+ * player's size button. We drive it by clicking that real button rather than
+ * setting the attribute: the layout derives from YouTube's internal state, so a
+ * manually-set attribute wouldn't re-flow the page and could be dropped on
+ * re-render — whereas a click goes through YouTube's own toggle (and persists
+ * the preference, like a manual click would).
+ */
+
+// Make the watch page's theater state match `want` by clicking the size button
+// once — only if current != want, so it's idempotent (no double-toggle). The
+// player chrome renders a moment after navigation, so retry briefly until both
+// <ytd-watch-flexy> and the size button exist, then act a single time and stop.
+// It does NOT keep enforcing afterwards, so it never fights a manual change.
+let theaterTimer = null;
+function applyTheaterSoon(want) {
+  clearTimeout(theaterTimer);
+  let tries = 0;
+  (function attempt() {
+    if (!isWatchPage()) return;
+    const flexy = document.querySelector('ytd-watch-flexy');
+    // Scope the button under flexy so a miniplayer's size button can't be hit.
+    const btn = flexy && flexy.querySelector('.ytp-size-button');
+    if (flexy && btn) {
+      if (flexy.hasAttribute('theater') !== want) btn.click();
+      return; // settled: already matched, or clicked once
+    }
+    if (tries++ > 40) return; // ~6s; player never appeared
+    theaterTimer = setTimeout(attempt, 150);
+  })();
+}
+
 ensureDescToggleSoon();
+// Initial load: if focus is already on (e.g. restored from a previous session),
+// bring the watch page up in theater. Focus off → leave the layout untouched.
+if (focusOn) applyTheaterSoon(true);
