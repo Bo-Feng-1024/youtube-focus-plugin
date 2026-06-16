@@ -34,6 +34,10 @@ The video description is **collapsed by default**; a small "Show description"
 button (injected under the title) expands it fully in one click. That open/closed
 state is remembered across videos and tabs, just like focus mode.
 
+In focus mode the player switches to YouTube's **theater (wide) layout** by
+default — with the sidebar hidden, the video fills the width. Turning focus off
+restores the default view.
+
 ## Keeps
 
 Video title (and the description, one click away).
